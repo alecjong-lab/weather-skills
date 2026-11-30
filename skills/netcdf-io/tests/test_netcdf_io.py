@@ -245,7 +245,7 @@ def test_export_refuses_a_dataset_with_no_data_variables(tmp_path, netcdf_io, ca
     assert not (tmp_path / "out.nc").exists()
 
 
-def test_read_keeps_the_history_of_a_file_a_skill_exported(tmp_path, netcdf_io):
+def test_read_restarts_the_history_of_a_file_a_skill_exported(tmp_path, netcdf_io):
     mid = tmp_path / "mid.zarr"
     nc = tmp_path / "out.nc"
     back = tmp_path / "back.zarr"
@@ -256,6 +256,6 @@ def test_read_keeps_the_history_of_a_file_a_skill_exported(tmp_path, netcdf_io):
     run_skill(netcdf_io, "--netcdf", str(nc), "-o", str(back))
 
     history = load_history(back)
-    assert history[:-1] == load_history(mid)
-    assert history[-1]["skill"] == "netcdf-io"
-    assert history[-1]["input"]["basename"] == "out.nc"
+    assert len(history) == 1
+    assert history[0]["skill"] == "netcdf-io"
+    assert history[0]["input"]["basename"] == "out.nc"

@@ -36,7 +36,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/netcdf_io.py --netcdf IN.nc [--netcdf IN2.nc 
 - Reading keeps the file's own names: `lat`/`lon`, `valid_time` or `number` work with later skills as they are. Use `edit-coords` to rename, and `drop` for leftovers like `time_bnds`.
 - Precipitation and temperature need units before later skills can use them; a file with none needs `--units`.
 - The whole dataset is loaded to write the `.nc`, so export a clipped or reduced Zarr, not a raw global fetch.
-- A NetCDF a skill exported (it carries `weather_skills_history`) reads back with its history: the new Zarr's history continues from it, with this skill as the next step. A `.nc` made elsewhere starts a new history at this skill.
+- Provenance starts again at a read: the new Zarr's history begins with this skill. A NetCDF a skill exported reads like any other; its `weather_skills_history` is dropped.
 
 ### Example
 ```bash
