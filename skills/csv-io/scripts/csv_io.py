@@ -30,7 +30,7 @@ from weather_skills_core.standard_utils import ensure_normalized_longitude
 from weather_skills_core.units import dequantify_dataset, units_convertible
 
 # Auto-populated by the version-bump CI workflow. Do not edit manually.
-_SKILL_VERSION = "0.0.12"
+_SKILL_VERSION = "0.0.13"
 
 # CSV header (lowercased) -> canonical coordinate name.
 COLUMN_ROLES = {
@@ -124,11 +124,11 @@ def _parse_timezone(name):
         ) from None
 
 
-def _export(ds, output, max_rows):
+def _export(ds, output, max_rows, decimals=None):
     """Write ``ds`` as one tidy CSV or Excel row per coordinate combination.
 
     The table is a fixed mapping of the Zarr: every variable, ISO dates in UTC, empty
-    cells for missing values.
+    cells for missing values. ``decimals`` rounds the float data variables only.
     """
     excel = output.suffix.lower() in EXCEL_SUFFIXES
     if output.suffix.lower() == ".xlsm":
@@ -211,6 +211,11 @@ def _export(ds, output, max_rows):
     # Dims, then other coords, then variables.
     coords = [c for c in df.columns if c not in ds.dims and c not in ds.data_vars]
     df = df[[*ds.dims, *coords, *ds.data_vars]]
+    if decimals is not None:
+        for v in ds.data_vars:
+            if pd.api.types.is_float_dtype(df[v]):
+                # float64 first so float32 rounds to the decimal, not the nearest float32.
+                df[v] = df[v].astype(np.float64).round(decimals)
 
     renames = {}
     for name in df.columns:
@@ -1039,6 +1044,9 @@ def _read(
     "--max-rows", type=int, default=2_000_000, help="Export: refuse larger tables (default 2M)."
 )
 @weather_skill.argument(
+    "--decimals", type=int, help="Export: round data variables to this many decimal places."
+)
+@weather_skill.argument(
     "--units", action="append", help="Read: COLUMN=UNITS for a column without '[units]'."
 )
 @weather_skill.argument(
@@ -1086,6 +1094,7 @@ def csv_io(
     csv,
     variable,
     max_rows,
+    decimals,
     units,
     na_value,
     date_format,
@@ -1127,15 +1136,20 @@ def csv_io(
         )
         if any(read_only):
             raise UsageError(
-                "export writes the whole Zarr as it is and takes no options but --max-rows; "
+                "export writes the whole Zarr as it is and takes no options but --max-rows "
+                "and --decimals; "
                 "--variable, --date-format, --units, ... are for --csv. Shape the data with "
                 "other skills first (drop, select, edit-coords)"
             )
-        _export(ds, output, max_rows)
+        if decimals is not None and decimals < 0:
+            raise UsageError(f"--decimals must be 0 or more (got {decimals})")
+        _export(ds, output, max_rows, decimals)
         # Returned so the decorator writes the history to <output>.history.json.
         return output
     if output.suffix.lower() in (".csv", *EXCEL_SUFFIXES):
         raise UsageError("reading a CSV writes a Zarr; -o should not end in .csv or .xlsx")
+    if decimals is not None:
+        raise UsageError("--decimals is for export (-i); round after reading with other skills")
     out = _read(
         csv,
         units,

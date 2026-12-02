@@ -5,18 +5,18 @@ license: MIT
 compatibility: Requires Python 3.12 and uv.
 allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/csv_io.py *)
 metadata:
-  version: "0.0.12"
+  version: "0.0.13"
   catalog-group: transforms
 ---
 
 # csv-io
 
-Moves data between a weather-skills Zarr and a tidy CSV or Excel table: pass exactly one of `-i` (export) or `--csv` (read). Export is a fixed mapping of the Zarr with no options but `--max-rows`; shape the data with other skills before exporting. Reading is for tables from outside weather-skills, such as station records: a table a skill exported, edited or not, is refused.
+Moves data between a weather-skills Zarr and a tidy CSV or Excel table: pass exactly one of `-i` (export) or `--csv` (read). Export is a fixed mapping of the Zarr with no options but `--max-rows` and `--decimals`; shape the data with other skills before exporting. Reading is for tables from outside weather-skills, such as station records: a table a skill exported, edited or not, is refused.
 
 ## Usage
 
 ```bash
-uv run ${CLAUDE_SKILL_DIR}/scripts/csv_io.py -i IN.zarr -o OUT.csv|OUT.xlsx [--max-rows N]
+uv run ${CLAUDE_SKILL_DIR}/scripts/csv_io.py -i IN.zarr -o OUT.csv|OUT.xlsx [--max-rows N] [--decimals N]
 uv run ${CLAUDE_SKILL_DIR}/scripts/csv_io.py --csv IN.csv -o OUT.zarr [--date-format FMT] [--na-value CODE ...] [--units COLUMN=UNITS ...] [--point LAT,LON[,ID]] [--index COLUMN ...] [--sheet NAME] [--skip-rows N] [--names A,B,...] [--drop-column COLUMN ...] [--replace TEXT=NUMBER ...] [--unpivot NAME=VALUE] [--timezone ZONE] [--drop-incomplete] [-v VAR ...]
 ```
 
@@ -26,6 +26,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/csv_io.py --csv IN.csv -o OUT.zarr [--date-fo
 - `--output`, `-o` — the `.csv` or `.xlsx` to write when exporting, the `.zarr` when reading.
 - `--variable`, `-v` — read: keep only these data variables; repeatable. Default: all.
 - `--max-rows` — export: refuse to write more rows. Default: 2000000.
+- `--decimals` — export: round the data variables to this many decimal places (`--decimals 3` writes `1.235`); coordinates such as lat/lon and leads are not rounded. Default: values as stored.
 - `--date-format` — read: strftime format of the `time` column (other dates are read as ISO). Default: `YYYY-MM-DD`, with or without ` HH:MM:SS`; day-first dates need `--date-format %d/%m/%Y`. Times with an offset (`Z`, `+03:00`) are read as UTC. Non-standard calendars always use the default.
 - `--timezone` — read: zone of times of day without an offset: `Africa/Nairobi`, `UTC`, `+03:00` or `UTC+3` (abbreviations such as `EAT` exit 2). They are converted to UTC; a zone in the header (`time [Africa/Nairobi]`) does the same. Dates alone are never moved. Default: UTC, with a note when times of day carry no zone.
 - `--na-value` — read: an extra missing-value code (`-99`, `T`), repeatable, matching the number however written (`-99`, `-99.0`); empty cells are always missing, and so are `NA`, `NaN`, `NULL`, `-` in a column of numbers. Codes never touch station ids, times, lat/lon, levels or members (`NA` stays Namibia), and a text code (`M`) only applies in a column of numbers, under units, or headed by a date.

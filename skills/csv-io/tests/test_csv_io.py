@@ -363,6 +363,29 @@ def test_excel_round_trip(tmp_path, csv_io):
     np.testing.assert_allclose(res["precip"].values, ds["precip"].values, equal_nan=True)
 
 
+def test_export_rounds_data_variables_only(tmp_path, csv_io):
+    ds = make_point_obs(n_time=2, n_points=2)
+    ds["precip"].values[:] = [[1.23456, np.nan], [2.0004999, 3.0]]
+    ds["precip"] = ds["precip"].astype(np.float32)
+    ds["latitude"].values[:] = [1.23456, 2.0]
+    src = write_zarr(ds, tmp_path / "in.zarr")
+    out = tmp_path / "out.csv"
+
+    run_skill(csv_io, "-i", str(src), "-o", str(out), "--decimals", "3")
+
+    text = out.read_text()
+    assert "1.235" in text and "1.23456" in text  # precip rounded, latitude kept
+    df = pd.read_csv(out)
+    np.testing.assert_array_equal(df["precip [mm d-1]"], [1.235, np.nan, 2.0, 3.0])
+    for args in (
+        ["-i", str(src), "-o", str(out), "--decimals", "-1"],
+        ["--csv", str(out), "-o", str(tmp_path / "b.zarr"), "--decimals", "2"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            run_skill(csv_io, *args)
+        assert exc.value.code == 2
+
+
 def test_export_takes_no_options(tmp_path, csv_io):
     src = write_zarr(make_gridded(), tmp_path / "in.zarr")
     csv = _write(tmp_path, "lat,lon,rain\n1,10,1\n")
