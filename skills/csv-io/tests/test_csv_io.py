@@ -444,7 +444,7 @@ def test_export_column_order(tmp_path, csv_io):
     run_skill(csv_io, "-i", str(src), "-o", str(out))
     assert pd.read_csv(out).columns[2:5].tolist() == ["latitude", "longitude", "county"]
 
-    run_skill(csv_io, "-i", str(src), "-o", str(out), "--columns", "time,tmax,point_id")
+    run_skill(csv_io, "-i", str(src), "-o", str(out), "--columns", "time,tmax [mm d-1],point_id")
     assert pd.read_csv(out).columns.tolist() == [
         "time",
         "tmax [mm d-1]",
@@ -454,7 +454,7 @@ def test_export_column_order(tmp_path, csv_io):
         "county",
         "precip [mm d-1]",
     ]
-    for bad in ("time,rain", "time,time", "precip [mm d-1]"):
+    for bad in ("time,rain", "time,time", "precip,precip [mm d-1]", "precip [mm]"):
         with pytest.raises(SystemExit) as exc:
             run_skill(csv_io, "-i", str(src), "-o", str(out), "--columns", bad)
         assert exc.value.code == 2

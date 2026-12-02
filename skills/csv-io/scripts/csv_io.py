@@ -262,15 +262,6 @@ def _export(ds, output, max_rows, decimals=None, columns=None):
     coords = [c for c in df.columns if c not in ds.dims and c not in ds.data_vars]
     coords.sort(key=lambda c: POSITION.index(c) if c in POSITION else 2)
     df = df[[*ds.dims, *coords, *ds.data_vars]]
-    # --columns puts the listed columns first, in that order; the rest keep theirs.
-    order = [c.strip() for c in columns.split(",")] if columns else []
-    unknown = [c for c in order if c not in df.columns]
-    if unknown or len(set(order)) < len(order):
-        raise UsageError(
-            f"--columns takes each column at most once, by its Zarr name "
-            f"(have {', '.join(map(str, df.columns))}; got {columns})"
-        )
-    df = df[[*order, *(c for c in df.columns if c not in order)]]
 
     renames = {}
     for name in df.columns:
@@ -319,6 +310,16 @@ def _export(ds, output, max_rows, decimals=None, columns=None):
             if not re.search(r"[\[\]()]", ds[name].attrs["units"]):
                 renames[name] = f"{name} [{ds[name].attrs['units']}]"
     df = df.rename(columns=renames)
+    # --columns puts the listed columns first, in that order; the rest keep theirs.
+    # A name is its Zarr name (precip) or its header (precip [mm d-1]).
+    order = [renames.get(c.strip(), c.strip()) for c in columns.split(",")] if columns else []
+    unknown = [c for c in order if c not in df.columns]
+    if unknown or len(set(order)) < len(order):
+        raise UsageError(
+            f"--columns takes each column at most once "
+            f"(have {', '.join(map(str, df.columns))}; got {columns})"
+        )
+    df = df[[*order, *(c for c in df.columns if c not in order)]]
     # float32 at its own precision: -4.025, not -4.025000095367432; NaN stays NaN.
     for name in df.columns[df.dtypes == np.float32]:
         df[name] = df[name].to_numpy().astype(str).astype(np.float64)
