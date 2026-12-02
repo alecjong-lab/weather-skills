@@ -434,6 +434,32 @@ def test_export_refuses_rounding_that_merges_labels(tmp_path, csv_io):
     assert not (tmp_path / "out.csv").exists()
 
 
+def test_export_column_order(tmp_path, csv_io):
+    ds = make_point_obs(n_time=1, n_points=2)
+    ds = ds.assign_coords(county=("point_id", ["Kisumu", "Siaya"]))
+    ds["tmax"] = ds["precip"] + 20
+    src = write_zarr(ds, tmp_path / "in.zarr")
+    out = tmp_path / "out.csv"
+
+    run_skill(csv_io, "-i", str(src), "-o", str(out))
+    assert pd.read_csv(out).columns[2:5].tolist() == ["latitude", "longitude", "county"]
+
+    run_skill(csv_io, "-i", str(src), "-o", str(out), "--columns", "time,tmax,point_id")
+    assert pd.read_csv(out).columns.tolist() == [
+        "time",
+        "tmax [mm d-1]",
+        "point_id",
+        "latitude",
+        "longitude",
+        "county",
+        "precip [mm d-1]",
+    ]
+    for bad in ("time,rain", "time,time", "precip [mm d-1]"):
+        with pytest.raises(SystemExit) as exc:
+            run_skill(csv_io, "-i", str(src), "-o", str(out), "--columns", bad)
+        assert exc.value.code == 2
+
+
 def test_export_takes_no_options(tmp_path, csv_io):
     src = write_zarr(make_gridded(), tmp_path / "in.zarr")
     csv = _write(tmp_path, "lat,lon,rain\n1,10,1\n")

@@ -31,6 +31,7 @@ from weather_skills_core.units import dequantify_dataset, units_convertible
 
 # Auto-populated by the version-bump CI workflow. Do not edit manually.
 _SKILL_VERSION = "0.0.13"
+POSITION = ("latitude", "longitude")
 
 # CSV header (lowercased) -> canonical coordinate name.
 COLUMN_ROLES = {
@@ -124,7 +125,7 @@ def _parse_timezone(name):
         ) from None
 
 
-def _export(ds, output, max_rows, decimals=None):
+def _export(ds, output, max_rows, decimals=None, columns=None):
     """Write ``ds`` as one tidy CSV or Excel row per coordinate combination.
 
     The table is a fixed mapping of the Zarr: every variable, ISO dates in UTC, empty
@@ -238,7 +239,7 @@ def _export(ds, output, max_rows, decimals=None):
             )
         ds = ds.assign_coords({name: rounded}) if name in ds.coords else ds.assign({name: rounded})
     # Station positions are not dims, but two stations rounded onto one spot would read as one.
-    position = [c for c in ("latitude", "longitude") if c in ds.coords and c not in ds.dims]
+    position = [c for c in POSITION if c in ds.coords and c not in ds.dims]
     if len(position) == 2 and set(position) & set(rounding):
         n_before = len(
             pd.DataFrame({c: before[c].values.ravel() for c in position}).drop_duplicates()
@@ -257,9 +258,19 @@ def _export(ds, output, max_rows, decimals=None):
     else:
         # A single value (an area mean for one day) is one row.
         df = pd.DataFrame({name: [ds[name].values[()]] for name in ds.variables})
-    # Dims, then other coords, then variables.
+    # Dims, then station latitude/longitude, then other coords, then variables.
     coords = [c for c in df.columns if c not in ds.dims and c not in ds.data_vars]
+    coords.sort(key=lambda c: POSITION.index(c) if c in POSITION else 2)
     df = df[[*ds.dims, *coords, *ds.data_vars]]
+    # --columns puts the listed columns first, in that order; the rest keep theirs.
+    order = [c.strip() for c in columns.split(",")] if columns else []
+    unknown = [c for c in order if c not in df.columns]
+    if unknown or len(set(order)) < len(order):
+        raise UsageError(
+            f"--columns takes each column at most once, by its Zarr name "
+            f"(have {', '.join(map(str, df.columns))}; got {columns})"
+        )
+    df = df[[*order, *(c for c in df.columns if c not in order)]]
 
     renames = {}
     for name in df.columns:
@@ -1093,6 +1104,10 @@ def _read(
     help="Export: N rounds every data variable, NAME=N one variable or coord (repeatable).",
 )
 @weather_skill.argument(
+    "--columns",
+    help="Export: comma-separated columns to put first, in this order, e.g. time,station_id.",
+)
+@weather_skill.argument(
     "--units", action="append", help="Read: COLUMN=UNITS for a column without '[units]'."
 )
 @weather_skill.argument(
@@ -1141,6 +1156,7 @@ def csv_io(
     variable,
     max_rows,
     decimals,
+    columns,
     units,
     na_value,
     date_format,
@@ -1182,16 +1198,18 @@ def csv_io(
         )
         if any(read_only):
             raise UsageError(
-                "export writes the whole Zarr as it is and takes no options but --max-rows "
-                "and --decimals; "
+                "export writes the whole Zarr as it is and takes no options but --max-rows, "
+                "--decimals and --columns; "
                 "--variable, --date-format, --units, ... are for --csv. Shape the data with "
                 "other skills first (drop, select, edit-coords)"
             )
-        _export(ds, output, max_rows, decimals)
+        _export(ds, output, max_rows, decimals, columns)
         # Returned so the decorator writes the history to <output>.history.json.
         return output
     if output.suffix.lower() in (".csv", *EXCEL_SUFFIXES):
         raise UsageError("reading a CSV writes a Zarr; -o should not end in .csv or .xlsx")
+    if columns:
+        raise UsageError("--columns is for export (-i)")
     if decimals:
         raise UsageError("--decimals is for export (-i); round after reading with other skills")
     out = _read(
