@@ -128,7 +128,8 @@ def _export(ds, output, max_rows, decimals=None):
     """Write ``ds`` as one tidy CSV or Excel row per coordinate combination.
 
     The table is a fixed mapping of the Zarr: every variable, ISO dates in UTC, empty
-    cells for missing values. ``decimals`` rounds the float data variables only.
+    cells for missing values. ``decimals`` holds ``--decimals`` items: ``N`` rounds every
+    float data variable, ``NAME=N`` one variable or coordinate.
     """
     excel = output.suffix.lower() in EXCEL_SUFFIXES
     if output.suffix.lower() == ".xlsm":
@@ -203,6 +204,54 @@ def _export(ds, output, max_rows, decimals=None):
             "or raise --max-rows."
         )
 
+    named, every = {}, []
+    for item in decimals or []:
+        name, _, places = item.rpartition("=")
+        if not places.isdigit():
+            raise UsageError(f"--decimals takes N or NAME=N, N 0 or more (got {item!r})")
+        if not name:
+            every.append(int(places))
+        elif name in named:
+            raise UsageError(f"--decimals names {name} twice")
+        elif name not in ds.variables:
+            raise UsageError(
+                f"--decimals {item}: no variable or coordinate {name!r} "
+                f"(have {', '.join(map(str, ds.variables))})"
+            )
+        elif not np.issubdtype(ds[name].dtype, np.floating):
+            raise UsageError(f"--decimals {item}: {name} is not a decimal number")
+        else:
+            named[name] = int(places)
+    if len(every) > 1:
+        raise UsageError("--decimals N is given more than once; name the others NAME=N")
+    floats = [v for v in ds.data_vars if np.issubdtype(ds[v].dtype, np.floating)]
+    rounding = {v: every[0] for v in floats} if every else {}
+    rounding.update(named)
+    before = ds
+    for name, places in rounding.items():
+        # float64 first so float32 rounds to the decimal, not the nearest float32.
+        rounded = ds[name].copy(data=np.round(ds[name].values.astype(np.float64), places))
+        if name in ds.dims and len(np.unique(rounded)) < ds.sizes[name]:
+            raise UsageError(
+                f"--decimals {name}={places} would give two {name} labels the same value; "
+                "use more decimals"
+            )
+        ds = ds.assign_coords({name: rounded}) if name in ds.coords else ds.assign({name: rounded})
+    # Station positions are not dims, but two stations rounded onto one spot would read as one.
+    position = [c for c in ("latitude", "longitude") if c in ds.coords and c not in ds.dims]
+    if len(position) == 2 and set(position) & set(rounding):
+        n_before = len(
+            pd.DataFrame({c: before[c].values.ravel() for c in position}).drop_duplicates()
+        )
+        if (
+            len(pd.DataFrame({c: ds[c].values.ravel() for c in position}).drop_duplicates())
+            < n_before
+        ):
+            raise UsageError(
+                "--decimals would put two stations at the same latitude/longitude; "
+                "use more decimals"
+            )
+
     if ds.dims:
         df = ds.to_dataframe().reset_index()
     else:
@@ -211,11 +260,6 @@ def _export(ds, output, max_rows, decimals=None):
     # Dims, then other coords, then variables.
     coords = [c for c in df.columns if c not in ds.dims and c not in ds.data_vars]
     df = df[[*ds.dims, *coords, *ds.data_vars]]
-    if decimals is not None:
-        for v in ds.data_vars:
-            if pd.api.types.is_float_dtype(df[v]):
-                # float64 first so float32 rounds to the decimal, not the nearest float32.
-                df[v] = df[v].astype(np.float64).round(decimals)
 
     renames = {}
     for name in df.columns:
@@ -1044,7 +1088,9 @@ def _read(
     "--max-rows", type=int, default=2_000_000, help="Export: refuse larger tables (default 2M)."
 )
 @weather_skill.argument(
-    "--decimals", type=int, help="Export: round data variables to this many decimal places."
+    "--decimals",
+    action="append",
+    help="Export: N rounds every data variable, NAME=N one variable or coord (repeatable).",
 )
 @weather_skill.argument(
     "--units", action="append", help="Read: COLUMN=UNITS for a column without '[units]'."
@@ -1141,14 +1187,12 @@ def csv_io(
                 "--variable, --date-format, --units, ... are for --csv. Shape the data with "
                 "other skills first (drop, select, edit-coords)"
             )
-        if decimals is not None and decimals < 0:
-            raise UsageError(f"--decimals must be 0 or more (got {decimals})")
         _export(ds, output, max_rows, decimals)
         # Returned so the decorator writes the history to <output>.history.json.
         return output
     if output.suffix.lower() in (".csv", *EXCEL_SUFFIXES):
         raise UsageError("reading a CSV writes a Zarr; -o should not end in .csv or .xlsx")
-    if decimals is not None:
+    if decimals:
         raise UsageError("--decimals is for export (-i); round after reading with other skills")
     out = _read(
         csv,
