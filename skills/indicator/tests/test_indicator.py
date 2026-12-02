@@ -397,7 +397,12 @@ def test_weekly_rates_probability(tmp_path, indicator_fn, capsys):
         ("mm day-1", "precip sum 3d >= 20mm", "run convert-to-totals"),
         ("mm", "precip >= 5mm/day", "write the threshold as an amount"),
         ("kg m-2 s-1", "precip >= 5mm/day", "run unit-convert"),
-        ("mm", "precip >= 5", "needs units, written after the number"),
+        ("mm", "precip >= 5", "--rule 'precip >= 5mm'"),
+        (
+            "mm day-1",
+            "precip mean 3d >= 5mm/d and precip consecutive-below 1 3d within 2d",
+            "--rule 'precip mean 3d >= 5mm/d and precip consecutive-below 1mm/d 3d within 2d'",
+        ),
     ],
 )
 def test_threshold_units_must_match_the_data(tmp_path, indicator_fn, capsys, units, rule, hint):

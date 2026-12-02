@@ -24,7 +24,7 @@ from weather_skills_core.units import (
 )
 
 # Auto-populated by the version-bump CI workflow. Do not edit manually.
-_SKILL_VERSION = "0.0.12"
+_SKILL_VERSION = "0.0.13"
 
 
 # --- --rule parsing ---------------------------------------------------------
@@ -303,13 +303,14 @@ def evaluate_spec(
     """
     masks = []
     order = []  # input dims, in an order every variable the rule reads agrees with
-    for clause in spec.clauses:
+    texts = _SPLIT_RE.split(spec.expanded.strip())[::2]
+    for clause, text in zip(spec.clauses, texts, strict=True):
         name = variable_override or clause.variable
         if name not in ds:
             raise UsageError(
                 f"variable {name!r} missing from --input. Available: {list(ds.data_vars)}"
             )
-        _check_units(ds[name], clause.units, source=spec.source)
+        _check_units(ds[name], clause.units, source=spec.source, clause_text=text.strip())
         dims = ds[name].dims
         for i, d in enumerate(dims):
             if d not in order:
@@ -371,7 +372,7 @@ def apply_reductions(
     return field.to_dataset()
 
 
-def _check_units(da: xr.DataArray, units: str | None, source: str) -> None:
+def _check_units(da: xr.DataArray, units: str | None, source: str, clause_text: str) -> None:
     """Refuse a threshold whose units differ from the data's; nothing is converted."""
     data_units = variable_units(da)
     if data_units is not None:
@@ -380,10 +381,16 @@ def _check_units(da: xr.DataArray, units: str | None, source: str) -> None:
     if units is None:
         if unitless:
             return
+        # The clause's first bare number is its threshold: windows and 'within Nd' carry 'd'/'w'.
+        tokens = clause_text.split()
+        i = next(
+            i for i, t in enumerate(tokens) if (m := _NUMBER_RE.fullmatch(t)) and not m.group(2)
+        )
+        tokens[i] += data_units
+        fixed = source.replace(clause_text, " ".join(tokens))
         raise UsageError(
             f"{da.name!r} is in {data_units!r}, so its threshold in --rule {source!r} needs "
-            f"units, written after the number without spaces, e.g. "
-            f"'{da.name} > 10{data_units}'"
+            f"units, written after the number without spaces: --rule '{fixed}'"
         )
     if data_units is None:
         raise UsageError(
