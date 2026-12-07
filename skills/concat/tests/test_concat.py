@@ -322,3 +322,48 @@ def test_concat_refuses_daily_against_weekly_aggregation(tmp_path, concat):
     with pytest.raises(SystemExit) as exc:
         _run(concat, tmp_path, d1, d2, extra=("--dim", "time"))
     assert exc.value.code == 2
+
+
+def test_concat_units_error_names_the_odd_input(tmp_path, concat, capsys):
+    paths = []
+    for i, units in enumerate(("mm day-1", "mm day-1", "1")):
+        ds = make_gridded(name="blend")
+        ds["blend"].attrs = {"units": units}
+        paths.append(write_zarr(ds, tmp_path / f"d{i}.zarr"))
+    with pytest.raises(SystemExit) as exc:
+        _run(concat, tmp_path, *paths, extra=("--dim", "model", "--coords", "a,b,c"))
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert f"Fix input 3 ({paths[2]})" in err
+    assert "dimensionless" in err
+
+
+def test_concat_restores_a_single_time_label_as_a_dim(tmp_path, concat):
+    d1 = write_zarr(make_gridded(n_time=2, start="2026-01-01"), tmp_path / "d1.zarr")
+    d2 = write_zarr(make_gridded(n_time=1, start="2026-01-03").isel(time=0), tmp_path / "d2.zarr")
+    out = _run(concat, tmp_path, d1, d2, extra=("--dim", "time"))
+    times = xr.open_zarr(out)["time"].values.astype("datetime64[D]")
+    assert list(times) == [np.datetime64(f"2026-01-0{d}") for d in (1, 2, 3)]
+
+
+def test_concat_names_the_input_missing_the_dim(tmp_path, concat, capsys):
+    d1 = write_zarr(make_gridded(n_time=2), tmp_path / "d1.zarr")
+    d2 = write_zarr(make_gridded(n_time=1).isel(time=0, drop=True), tmp_path / "d2.zarr")
+    with pytest.raises(SystemExit) as exc:
+        _run(concat, tmp_path, d1, d2, extra=("--dim", "time"))
+    assert exc.value.code == 2
+    assert f"Fix input 2 ({d2})" in capsys.readouterr().err
+
+
+def test_concat_alignment_error_names_the_dim_and_labels(tmp_path, concat, capsys):
+    paths = []
+    for name in ("ecmwf", "gefs"):
+        ds = make_gridded().expand_dims(model=[name])
+        paths.append(write_zarr(ds, tmp_path / f"{name}.zarr"))
+    with pytest.raises(SystemExit) as exc:
+        _run(concat, tmp_path, *paths, extra=("--dim", "number"))
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "inputs differ along 'model'" in err
+    assert "['gefs']" in err
+    assert "--dim model" in err
