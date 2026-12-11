@@ -77,9 +77,13 @@ def _check_units(dss):
         listing = "; ".join(
             f"{_name(i, item)}: {_show_units(units[i])}" for i, item in enumerate(dss)
         )
-        sizes = sorted(len(g) for g in groups.values())
-        if len(groups) == 2 and sizes[0] < sizes[1]:
-            odd = min(groups.values(), key=len)
+        # Two kinds of units: the dimensionless input is the one to fix (a multiply or a
+        # probability that lost its units); otherwise the fewer inputs are.
+        odd = None
+        if len(groups) == 2:
+            small, big = sorted(groups.values(), key=len)
+            odd = groups.get("dimensionless") or (small if len(small) < len(big) else None)
+        if odd:
             which = ", ".join(_name(i, dss[i]) for i in odd)
             fix = (
                 f"Fix {which}: it is not the same quantity as the others. Check the step that "
@@ -104,7 +108,9 @@ def _alignment_message(dss, dim):
     """Name the dim, and each input's labels on it, that keep the inputs from aligning."""
     for d in dict.fromkeys(d for item in dss for d in item.indexes if d != dim):
         idx = [item.indexes.get(d) for item in dss]
-        if all(x is not None and x.equals(idx[0]) for x in idx):
+        # A dim only some inputs have is broadcast, so compare only the inputs that have it.
+        present = [x for x in idx if x is not None]
+        if all(x.equals(present[0]) for x in present):
             continue
         listing = "; ".join(
             f"{_name(i, item)}: {_show_labels(idx[i])}" for i, item in enumerate(dss)
@@ -168,10 +174,13 @@ def concat(ds, dim, coords, **kwargs):
     has_dim = [dim in item.dims for item in dss]
     if any(has_dim) and not all(has_dim):
         # select keeps a single value as a label (time=2026-01-05, no time dim). That
-        # label says where the input goes, so restore it as a length-1 dim.
+        # label says where the input goes, so restore it as a length-1 dim. An input with a
+        # dim the others lack (a forecast's step, whose scalar time is its init) is not
+        # restored: there the label is not a position along dim.
+        shared = set().union(*(item.dims for item, has in zip(dss, has_dim, strict=True) if has))
         dss = [
             item.expand_dims(dim)
-            if not has and dim in item.coords and item[dim].ndim == 0
+            if not has and dim in item.coords and item[dim].ndim == 0 and set(item.dims) <= shared
             else item
             for item, has in zip(dss, has_dim, strict=True)
         ]
@@ -180,9 +189,9 @@ def concat(ds, dim, coords, **kwargs):
         with_dim = ", ".join(_name(i, item) for i, item in enumerate(dss) if has_dim[i])
         without = ", ".join(_name(i, item) for i, item in enumerate(dss) if not has_dim[i])
         raise UsageError(
-            f"{dim!r} is a dim on {with_dim} but not on {without}, which carry no {dim!r} "
-            f"label to restore it from; concat needs it on all inputs or none. Fix {without}: "
-            f"keep {dim!r} in the step that removed it, or reduce it away on every input"
+            f"{dim!r} is a dim on {with_dim} but not on {without}; concat needs it on all "
+            f"inputs or none. Fix {without}: keep {dim!r} in the step that removed it, relabel "
+            "a forecast by valid date with step-to-time, or reduce it away on every input"
         )
     if all(has_dim) and coords:
         raise UsageError(
