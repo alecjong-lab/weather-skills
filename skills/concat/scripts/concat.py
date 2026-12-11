@@ -33,102 +33,6 @@ def _coerce(values):
     return out
 
 
-def _name(i, item):
-    """'input 2 (b.zarr)': the core records each input's path as given on the command line."""
-    path = item.attrs.get(INPUT_PATH_ATTR)
-    return f"input {i + 1} ({path})" if path else f"input {i + 1}"
-
-
-def _units(da):
-    """The variable's pint units (inputs arrive quantified), else its units attr, else None."""
-    units = getattr(da.data, "units", None)
-    if units is not None or not da.attrs.get("units"):
-        return units
-    from weather_skills_core.units import ureg
-
-    try:
-        return ureg.Unit(str(da.attrs["units"]))
-    except Exception:  # noqa: BLE001 - pint raises several parse errors
-        return str(da.attrs["units"])
-
-
-def _show_units(units):
-    if units is None:
-        return "no units"
-    if isinstance(units, str):
-        return units
-    short = format(units, "~")
-    return f"{short or 1} (dimensionless)" if units.dimensionless else short
-
-
-def _check_units(dss):
-    """Refuse a variable whose units cannot share one axis, naming the input to fix.
-
-    Compatible units (mm hr-1 and mm day-1) are fine: xr.concat converts them to the
-    first input's units.
-    """
-    for name in dss[0].data_vars:
-        units = [_units(item[name]) for item in dss]
-        groups = {}
-        for i, u in enumerate(units):
-            groups.setdefault(str(getattr(u, "dimensionality", u)), []).append(i)
-        if len(groups) < 2:
-            continue
-        listing = "; ".join(
-            f"{_name(i, item)}: {_show_units(units[i])}" for i, item in enumerate(dss)
-        )
-        # Two kinds of units: the dimensionless input is the one to fix (a multiply or a
-        # probability that lost its units); otherwise the fewer inputs are.
-        odd = None
-        if len(groups) == 2:
-            small, big = sorted(groups.values(), key=len)
-            odd = groups.get("dimensionless") or (small if len(small) < len(big) else None)
-        if odd:
-            which = ", ".join(_name(i, dss[i]) for i in odd)
-            fix = (
-                f"Fix {which}: it is not the same quantity as the others. Check the step that "
-                "made it (a multiply by a field rather than a constant, or a probability or "
-                "ratio), or convert it with unit-convert"
-            )
-        else:
-            fix = (
-                "Every input needs the same kind of quantity; convert them with unit-convert first"
-            )
-        raise UsageError(f"{name!r} units cannot share one axis ({listing}). {fix}")
-
-
-def _show_labels(index):
-    if index is None:
-        return "not a dim"
-    vals = [str(v) for v in index.values]
-    return str(vals) if len(vals) <= 4 else f"{len(vals)} labels, {vals[0]} .. {vals[-1]}"
-
-
-def _alignment_message(dss, dim):
-    """Name the dim, and each input's labels on it, that keep the inputs from aligning."""
-    for d in dict.fromkeys(d for item in dss for d in item.indexes if d != dim):
-        idx = [item.indexes.get(d) for item in dss]
-        # A dim only some inputs have is broadcast, so compare only the inputs that have it.
-        present = [x for x in idx if x is not None]
-        if all(x.equals(present[0]) for x in present):
-            continue
-        listing = "; ".join(
-            f"{_name(i, item)}: {_show_labels(idx[i])}" for i, item in enumerate(dss)
-        )
-        if all(x is not None and len(x) == 1 for x in idx):
-            hint = (
-                f"Each input has one {d!r} label, so they cannot stack along {dim!r} as they "
-                f"are; to stack them along {d!r}, run concat with --dim {d}"
-            )
-        else:
-            hint = (
-                "Put them on one grid and window first: coarsen --reference-grid for lat/lon, "
-                "select or clip-region to trim"
-            )
-        return f"inputs differ along {d!r}, not only along {dim!r} ({listing}). {hint}"
-    return None
-
-
 @weather_skill(
     name="concat",
     version=_SKILL_VERSION,
@@ -170,6 +74,8 @@ def concat(ds, dim, coords, **kwargs):
         n = 1 if not isinstance(ds, (list, tuple)) else len(ds)
         raise UsageError(f"concat requires at least two --input paths (repeat -i), got {n}")
     dss = list(ds)
+    # Errors name each input by position and the path it was given as.
+    inputs = [f"input {i + 1} ({item.attrs[INPUT_PATH_ATTR]})" for i, item in enumerate(dss)]
 
     has_dim = [dim in item.dims for item in dss]
     if any(has_dim) and not all(has_dim):
@@ -186,8 +92,8 @@ def concat(ds, dim, coords, **kwargs):
         ]
         has_dim = [dim in item.dims for item in dss]
     if any(has_dim) and not all(has_dim):
-        with_dim = ", ".join(_name(i, item) for i, item in enumerate(dss) if has_dim[i])
-        without = ", ".join(_name(i, item) for i, item in enumerate(dss) if not has_dim[i])
+        with_dim = ", ".join(n for n, has in zip(inputs, has_dim, strict=True) if has)
+        without = ", ".join(n for n, has in zip(inputs, has_dim, strict=True) if not has)
         raise UsageError(
             f"{dim!r} is a dim on {with_dim} but not on {without}; concat needs it on all "
             f"inputs or none. Fix {without}: keep {dim!r} in the step that removed it, relabel "
@@ -204,8 +110,8 @@ def concat(ds, dim, coords, **kwargs):
     names = [set(item.data_vars) for item in dss]
     if any(n != names[0] for n in names):
         missing = {
-            _name(i, item): sorted(set.union(*names) - n)
-            for i, (item, n) in enumerate(zip(dss, names, strict=True))
+            label: sorted(set.union(*names) - n)
+            for label, n in zip(inputs, names, strict=True)
             if n != set.union(*names)
         }
         raise UsageError(
@@ -269,7 +175,34 @@ def concat(ds, dim, coords, **kwargs):
             for item in dss
         ]
 
-    _check_units(dss)
+    # Units that cannot share one axis (mm against a dimensionless weight). Compatible
+    # units (mm hr-1 and mm day-1) are fine: xr.concat converts them to the first input's.
+    for name in dss[0].data_vars:
+        units = [getattr(item[name].data, "units", None) for item in dss]
+        groups = {}
+        for i, u in enumerate(units):
+            groups.setdefault(str(getattr(u, "dimensionality", None)), []).append(i)
+        if len(groups) == 1:
+            continue
+        listing = "; ".join(
+            f"{label}: {'no units' if u is None else 'dimensionless' if u.dimensionless else f'{u:~}'}"
+            for label, u in zip(inputs, units, strict=True)
+        )
+        # With two kinds of units, the input to fix is the dimensionless one (a multiply or
+        # a probability that lost its units), else the one fewer inputs share.
+        small, big = sorted(groups.values(), key=len)[:2]
+        odd = groups.get("dimensionless") or (small if len(small) < len(big) else None)
+        if len(groups) == 2 and odd:
+            fix = (
+                f"Fix {', '.join(inputs[i] for i in odd)}: it is not the same quantity as the "
+                "others. Check the step that made it (a multiply by a field rather than a "
+                "constant, or a probability or ratio), or convert it with unit-convert"
+            )
+        else:
+            fix = (
+                "Every input needs the same kind of quantity; convert them with unit-convert first"
+            )
+        raise UsageError(f"{name!r} units cannot share one axis ({listing}). {fix}")
 
     # join="exact": every other coordinate must match. The outer join pads a
     # mismatch with NaN instead, which looks like missing data.
@@ -280,11 +213,29 @@ def concat(ds, dim, coords, **kwargs):
     except pint.DimensionalityError as exc:
         raise UsageError(f"inputs carry incompatible units: {exc}") from None
     except xr.AlignmentError as exc:
-        raise UsageError(
-            _alignment_message(dss, dim)
-            or f"inputs differ along a dim other than {dim!r} ({exc}). Put them on one grid and "
-            "window first: coarsen --reference-grid for lat/lon, select or clip-region to trim."
-        ) from None
+        hint = "Put them on one grid and window first: coarsen --reference-grid for lat/lon, select or clip-region to trim"
+        # Name the first other dim whose labels differ, with each input's labels on it. A dim
+        # only some inputs have is broadcast, so compare only the inputs that have it.
+        for d in dict.fromkeys(d for item in dss for d in item.indexes if d != dim):
+            idx = [item.indexes.get(d) for item in dss]
+            present = [x for x in idx if x is not None]
+            if all(x.equals(present[0]) for x in present):
+                continue
+            listing = "; ".join(
+                f"{label}: "
+                + ("not a dim" if x is None else str([str(v) for v in x.values[:4]]))
+                + (f" .. {len(x)} labels" if x is not None and len(x) > 4 else "")
+                for label, x in zip(inputs, idx, strict=True)
+            )
+            if all(x is not None and len(x) == 1 for x in idx):
+                hint = (
+                    f"Each input has one {d!r} label, so they cannot stack along {dim!r} as "
+                    f"they are; to stack them along {d!r}, run concat with --dim {d}"
+                )
+            raise UsageError(
+                f"inputs differ along {d!r}, not only along {dim!r} ({listing}). {hint}"
+            ) from None
+        raise UsageError(f"inputs differ along a dim other than {dim!r} ({exc}). {hint}") from None
 
     if dim in out.indexes:
         index = out.indexes[dim]
